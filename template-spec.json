@@ -1,0 +1,97 @@
+{
+  "$comment": "Railway template specification for DocuSeal. Mirrors what is entered in the Railway template composer (railway.com/compose). Variable syntax uses Railway template functions/references verbatim. Facts verified 2026-07-23 against docuseal.com docs, the docusealco/docuseal repo (master), Docker Hub, and GHCR.",
+  "name": "DocuSeal — Document Signing (Postgres, Pinned)",
+  "slug": "docuseal-esign",
+  "description": "Open-source DocuSign alternative. Pinned DocuSeal 3.1.5 + Postgres 17, persistent document storage, healthchecks, invite-only by default.",
+  "category": "Business",
+  "tags": ["docuseal", "esignature", "docusign-alternative", "document-signing", "pdf", "postgres", "self-hosted"],
+  "docsUrl": "https://www.docuseal.com/docs",
+  "sourceUrl": "https://github.com/docusealco/docuseal",
+  "version": {
+    "docuseal": "3.1.5",
+    "docusealImagePushed": "2026-07-20",
+    "postgres": "17 (17.10 latest patch on GHCR)"
+  },
+  "services": [
+    {
+      "name": "Postgres",
+      "source": { "image": "ghcr.io/railwayapp-templates/postgres-ssl:17" },
+      "networking": {
+        "public": false,
+        "tcpProxy": false,
+        "notes": "Private networking only (IPv6, RAILWAY_PRIVATE_DOMAIN). Never expose."
+      },
+      "volumes": [
+        { "mountPath": "/var/lib/postgresql/data", "purpose": "Postgres data directory (PGDATA points inside it)" }
+      ],
+      "variables": {
+        "POSTGRES_USER": { "value": "postgres" },
+        "POSTGRES_PASSWORD": { "value": "${{ secret(32) }}", "generated": true },
+        "POSTGRES_DB": { "value": "docuseal" },
+        "PGDATA": { "value": "/var/lib/postgresql/data/pgdata" },
+        "PGHOST": { "value": "${{ RAILWAY_PRIVATE_DOMAIN }}" },
+        "PGPORT": { "value": "5432" },
+        "PGUSER": { "value": "${{ POSTGRES_USER }}" },
+        "PGPASSWORD": { "value": "${{ POSTGRES_PASSWORD }}" },
+        "PGDATABASE": { "value": "${{ POSTGRES_DB }}" },
+        "SSL_CERT_DAYS": { "value": "820" },
+        "DATABASE_URL": {
+          "value": "postgresql://${{ POSTGRES_USER }}:${{ POSTGRES_PASSWORD }}@${{ RAILWAY_PRIVATE_DOMAIN }}:5432/${{ POSTGRES_DB }}",
+          "notes": "Consumed by the docuseal service as ${{ Postgres.DATABASE_URL }}"
+        }
+      }
+    },
+    {
+      "name": "docuseal",
+      "source": { "image": "docuseal/docuseal:3.1.5" },
+      "networking": {
+        "public": true,
+        "port": 3000,
+        "generateDomain": true
+      },
+      "deploy": {
+        "healthcheckPath": "/up",
+        "healthcheckTimeoutSeconds": 300,
+        "restartPolicy": { "type": "ON_FAILURE", "maxRetries": 10 },
+        "notes": "GET /up is Rails' health endpoint, verified in config/routes.rb. First boot runs DB migrations — keep timeout generous."
+      },
+      "volumes": [
+        {
+          "mountPath": "/data/docuseal",
+          "purpose": "DocuSeal WORKDIR (verified in Dockerfile: ENV WORKDIR=/data/docuseal). Stores uploaded PDFs, signed documents with audit trails, and the auto-generated PDF signing certificate. Legal-sensitive — back up (see SECURITY.md)."
+        }
+      ],
+      "variables": {
+        "DATABASE_URL": {
+          "value": "${{ Postgres.DATABASE_URL }}",
+          "docs": "https://www.docuseal.com/docs/configuring-docuseal-via-environment-variables"
+        },
+        "SECRET_KEY_BASE": {
+          "value": "${{ secret(64) }}",
+          "generated": true,
+          "notes": "Rails secret; rotating invalidates all sessions."
+        },
+        "HOST": {
+          "value": "${{ RAILWAY_PUBLIC_DOMAIN }}",
+          "notes": "Domain used in emailed signing links. Update if a custom domain is attached."
+        },
+        "FORCE_SSL": { "value": "true" },
+        "SMTP_ADDRESS": { "value": "", "optional": true, "prompt": "SMTP server for signing-invitation emails (e.g. smtp.resend.com). Leave blank to configure later." },
+        "SMTP_PORT": { "value": "587", "optional": true, "prompt": "SMTP port — 587 (STARTTLS) recommended; Railway blocks port 25." },
+        "SMTP_USERNAME": { "value": "", "optional": true, "prompt": "SMTP username (e.g. 'apikey' for SendGrid, 'resend' for Resend)." },
+        "SMTP_PASSWORD": { "value": "", "optional": true, "secret": true, "prompt": "Your SMTP API key / app password. Stored only as a Railway variable." },
+        "SMTP_FROM": { "value": "", "optional": true, "prompt": "Verified sender address, e.g. sign@yourdomain.com" },
+        "SMTP_DOMAIN": { "value": "", "optional": true, "prompt": "HELO domain, usually your sending domain." }
+      }
+    }
+  ],
+  "verification": {
+    "imageTagExists": "docuseal/docuseal:3.1.5 confirmed on Docker Hub (last_updated 2026-07-20T11:56:29Z)",
+    "postgresTagExists": "ghcr.io/railwayapp-templates/postgres-ssl tags include 17, 17.10 (GHCR tags/list, 2026-07-23)",
+    "storagePath": "ENV WORKDIR=/data/docuseal + WORKDIR /data/docuseal in Dockerfile; official docker-compose mounts ./docuseal:/data/docuseal",
+    "healthcheck": "get 'up' => 'rails/health#show' in config/routes.rb",
+    "port": "EXPOSE 3000 in Dockerfile; official compose maps 3000:3000",
+    "registration": "Devise configured with only sessions+passwords; open signup absent unless MULTITENANT=true (lib/docuseal.rb: ENV['MULTITENANT'] == 'true'); first admin created via /setup",
+    "envVarDocs": "https://www.docuseal.com/docs/configuring-docuseal-via-environment-variables"
+  }
+}
